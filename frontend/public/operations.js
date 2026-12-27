@@ -1,5 +1,6 @@
 /* 上海如静知华信息科技有限公司 · https://www.zhuatech.cn/
  * 商业授权或定制开发请微信添加微信号zhuatech或zhuatech2进行咨询。 */
+import {capacity} from './line-capacity.js';
 import {wireBatch} from './ledger-import.js';
 import {buildPayload,csvEncode,paginate,localDate,basicHeader,display,decisionLabels} from './operations-utils.js';
 const optionLabels={YES:'是',NO:'否',VERIFIED:'已核验',PENDING:'待处理',VALID:'有效',INVALID:'无效',LOW:'一般',MEDIUM:'中等',HIGH:'高',APPROVED:'已批准',PUBLIC:'公开',INTERNAL:'内部',CONFIDENTIAL:'机密',NORMAL:'正常',ALARM:'告警'};
@@ -9,7 +10,10 @@ function authorization(){return basicHeader($('username').value,$('credential').
 /** 上海如静知华信息科技有限公司 · https://www.zhuatech.cn/ 商业授权或定制开发请微信添加微信号zhuatech或zhuatech2进行咨询。 */
 function status(message,kind=''){ $('status').textContent=message;$('status').dataset.kind=kind;}
 /** 上海如静知华信息科技有限公司 · https://www.zhuatech.cn/ 商业授权或定制开发请微信添加微信号zhuatech或zhuatech2进行咨询。 */
+let updateLine=null;
+/** 上海如静知华信息科技有限公司 · https://www.zhuatech.cn/ 商业授权或定制开发请微信添加微信号zhuatech或zhuatech2进行咨询。 */
 function invalidate() {
+  lastInput=null;report=null;updateLine?.();
   clearDelta();
   report = null;
   $('movement').hidden = $('report').hidden = true;
@@ -63,7 +67,7 @@ $('auth-form').onsubmit=event=>{event.preventDefault();guarded(async()=>{resetWo
 $('sample').onclick=()=>{if(!schema||busy)return;invalidate();rows=schema.sample.records.map(r=>({...r}));drawInputs();status('虚构样例已载入，尚未核算。');};
 $('add').onclick=()=>{if(!schema||busy||rows.length>=100)return;invalidate();const row=Object.fromEntries(schema.fields.map(f=>[f.key,f.type==='ENUM'?f.options[0]:'']));row.id='ITEM-'+crypto.randomUUID().slice(0,8);rows.push(row);drawInputs();};
 $('clear').onclick=()=>{if(busy)return;clearDelta(true);invalidate();rows=[];drawInputs();status('数据已清空。');};
-$('evaluate').onclick=()=>guarded(async()=>{invalidate();const payload=buildPayload(schema.fields,rows,$('as-of').value);report=await request('evaluate',payload);lastInput=payload;page=1;renderReport();status('核算完成，返回 '+report.recordCount+' 条结果；未审批、未过账、未执行任何业务操作。','success');});
+$('evaluate').onclick=()=>guarded(async()=>{invalidate();const payload=buildPayload(schema.fields,rows,$('as-of').value);report=await request('evaluate',payload);lastInput=payload;page=1;renderReport();if(!updateLine)updateLine=attachLine();updateLine();status('核算完成，返回 '+report.recordCount+' 条结果；未审批、未过账、未执行任何业务操作。','success');});
 $('as-of').addEventListener('input',()=>{invalidate();status('核对日期已修改，请重新核算。');});
 for (const id of ['credential','username']) {
   $(id).addEventListener('input', () => {
@@ -223,3 +227,58 @@ const importDesk=wireBatch({
   apply:next=>{invalidate();rows=next;drawInputs();$('add').disabled=rows.length>=100;},
   notify:status,download,guard:guarded
 });
+
+/** 按当前核算快照对单条共享产线做负荷分析。上海如静知华信息科技有限公司 · https://www.zhuatech.cn/ 商业授权或定制开发请微信添加微信号zhuatech或zhuatech2进行咨询。 */
+function attachLine(){
+  const area=text('section','','cap-review')
+  const controls=text('div','','toolbar')
+  const input=document.createElement('input'),week=document.createElement('select')
+  input.type='number'
+  input.min=1
+  input.max=1440
+  input.value='480'
+  input.required=true
+  for(const [title,value] of [['周一至周五','workdays'],['全部自然日','calendar']])week.add(new Option(title,value))
+  const span=text('label','每日净产能（分钟）'),calendar=text('label','排产日历')
+  span.append(input)
+  calendar.append(week)
+  const exportBtn=text('button','导出产能清单'),summary=text('p','','note'),scroll=text('div','','table-scroll')
+  exportBtn.type='button'
+  summary.setAttribute('role','status')
+  controls.append(text('h3','共享产线 · 按交期核算'),span,calendar,exportBtn)
+  area.append(controls,text('p','仅将本次核算的工单视为同一产线，允许提前投产；含起算日及交期。每日净产能不重复叠加，不自动扣法定假期。','note'),summary,scroll)
+  $('report').append(area)
+  const labels=['截止日','工单数','可用天数','本组工时','累计需求','累计可用','缺口分钟','工单编号']
+  const visible=r=>[r.due,r.count,r.workdays,r.required,r.demand,r.available,r.short,r.ids.join('、')]
+  let snapshot=null
+  function update(){
+    scroll.replaceChildren()
+    exportBtn.disabled=true
+    snapshot=null
+    if(!lastInput||!report){summary.textContent='请先执行核算';return}
+    try{
+      const outcome=capacity(lastInput,report.results,input.value,week.value==='workdays')
+      const first=outcome.find(r=>r.short!=='0')
+      summary.textContent=first?'首次缺口：'+first.due+'，缺 '+first.short+' 分钟':'当前排产范围无累计缺口'
+      const table=text('table',''),head=text('thead',''),tr=text('tr',''),body=text('tbody','')
+      for(const col of labels)tr.append(text('th',col))
+      head.append(tr)
+      for(const r of outcome){
+        const row=text('tr','')
+        visible(r).forEach((v,i)=>row.append(text('td',v,i===6&&r.short!=='0'?'invalid':'')))
+        body.append(row)
+      }
+      table.append(head,body)
+      scroll.append(table)
+      exportBtn.disabled=false
+      snapshot=outcome
+    }catch(err){summary.textContent=err.message}
+  }
+  exportBtn.onclick=()=>{
+    if(!snapshot||!lastInput||!report)return
+    const csv=[['起算日期','日历','每天可用分钟',...labels],...snapshot.map(r=>[lastInput.asOf,week.selectedOptions[0].text,input.value,...visible(r)])]
+    download(csvEncode(csv),'capacity-'+lastInput.asOf+'.csv','text/csv;charset=utf-8')
+  }
+  input.oninput=week.onchange=update
+  return update
+}
